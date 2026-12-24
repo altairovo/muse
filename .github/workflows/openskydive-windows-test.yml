@@ -1,0 +1,115 @@
+name: OpenSkydive Windows test
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/openskydive-windows-test.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows-gui:
+    name: Windows GUI and installer checks
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the audited OpenSkydive commit
+        uses: actions/checkout@v4
+        with:
+          repository: Mars-CRM-Agent/OpenSkydive
+          ref: ea8ded05807be7e126a242829695421fdacc83ba
+          path: OpenSkydive
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: OpenSkydive/package-lock.json
+
+      - name: Install Node dependencies without lifecycle scripts
+        working-directory: OpenSkydive
+        shell: pwsh
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Show Windows and desktop-session diagnostics
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          "OS: $($os.Caption) $($os.Version) build $($os.BuildNumber)"
+          "User: $(whoami)"
+          "Session: $((Get-Process -Id $PID).SessionId)"
+          Get-Process explorer -ErrorAction SilentlyContinue |
+            Select-Object Id, SessionId, ProcessName |
+            Format-Table -AutoSize
+          Get-AppxPackage -Name Microsoft.WindowsCalculator -ErrorAction SilentlyContinue |
+            Select-Object Name, Version, InstallLocation |
+            Format-List
+
+      - name: Test the Windows native helper
+        working-directory: OpenSkydive
+        shell: pwsh
+        run: cargo test --locked --manifest-path native-win/Cargo.toml
+
+      - name: Build the Windows native helper
+        working-directory: OpenSkydive
+        shell: pwsh
+        run: cargo build --release --locked --manifest-path native-win/Cargo.toml
+
+      - name: Run OpenSkydive Calculator end-to-end test
+        working-directory: OpenSkydive
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          node test/e2e-win.js 2>&1 | Tee-Object -FilePath e2e-win.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Download and inspect the official Windows installer
+        if: always()
+        shell: pwsh
+        run: |
+          $headers = @{ 'User-Agent' = 'OpenSkydive-Windows-Test' }
+          $release = Invoke-RestMethod `
+            -Uri 'https://api.github.com/repos/Mars-CRM-Agent/OpenSkydive/releases/latest' `
+            -Headers $headers
+          $asset = $release.assets |
+            Where-Object { $_.name -eq 'OpenSkydive-Setup.exe' } |
+            Select-Object -First 1
+          if (-not $asset) { throw 'OpenSkydive-Setup.exe was not found in the latest release.' }
+
+          $installer = Join-Path $env:RUNNER_TEMP $asset.name
+          Invoke-WebRequest -Uri $asset.browser_download_url -Headers $headers -OutFile $installer
+
+          $hash = Get-FileHash -Algorithm SHA256 -Path $installer
+          $signature = Get-AuthenticodeSignature -FilePath $installer
+          $report = @(
+            "Release: $($release.tag_name)"
+            "Asset: $($asset.name)"
+            "Size: $($asset.size)"
+            "GitHub digest: $($asset.digest)"
+            "SHA256: $($hash.Hash.ToLowerInvariant())"
+            "Signature status: $($signature.Status)"
+            "Signer: $($signature.SignerCertificate.Subject)"
+            "Issuer: $($signature.SignerCertificate.Issuer)"
+          )
+          $report | Tee-Object -FilePath installer-report.txt
+
+          if ($asset.digest -and $asset.digest -ne "sha256:$($hash.Hash.ToLowerInvariant())") {
+            throw 'Downloaded installer SHA-256 does not match the GitHub release digest.'
+          }
+
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openskydive-windows-test-logs
+          path: |
+            OpenSkydive/e2e-win.log
+            installer-report.txt
+          if-no-files-found: ignore
+          retention-days: 1
