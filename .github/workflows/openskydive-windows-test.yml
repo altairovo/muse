@@ -61,12 +61,13 @@ jobs:
         shell: pwsh
         run: cargo build --release --locked --manifest-path native-win/Cargo.toml
 
-      - name: Run OpenSkydive Calculator end-to-end test
+      - name: Run OpenSkydive Notepad end-to-end test
         working-directory: OpenSkydive
         shell: pwsh
         timeout-minutes: 10
         run: |
-          node test/e2e-win.js 2>&1 | Tee-Object -FilePath e2e-win.log
+          Copy-Item ../test-notepad.mjs test-notepad.mjs
+          node test-notepad.mjs 2>&1 | Tee-Object -FilePath e2e-win.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Download and inspect the official Windows installer
